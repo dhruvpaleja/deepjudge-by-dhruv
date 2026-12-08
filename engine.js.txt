@@ -1,0 +1,240 @@
+// Permission rehearsal engine. Everything here is fictional: the firm, the people,
+// the matters and the documents. It models one idea: search runs on an INDEX,
+// the truth lives in the SOURCE systems (DMS, SharePoint, mail, identity provider),
+// and between two permission syncs the two can disagree.
+
+export const USERS = [
+  { id: "mara", name: "Mara Weiss", role: "M&A partner" },
+  { id: "jonas", name: "Jonas Frei", role: "M&A associate" },
+  { id: "nico", name: "Nico Steiner", role: "Paralegal" },
+  { id: "lea", name: "Lea Brunner", role: "Litigation associate" },
+  { id: "sofia", name: "Sofia Marti", role: "Knowledge lawyer" },
+];
+
+export const MATTERS = {
+  "2201": "Project Alder, buying Alder Robotics AG for Halden Industrie AG",
+  "2207": "Brenner AG v. Alder Robotics AG, patent licence dispute",
+  "2189": "Halden Industrie AG, works council consultation",
+  KH: "Know-how library",
+  FIRM: "Firm-wide",
+};
+
+export const DOCS = [
+  { id: "d1", src: "iManage", matter: "2201", title: "Alder SPA, draft v3",
+    body: "Share purchase agreement for Alder Robotics AG. Locked box date 30 June. Permitted leakage limited to the agreed list. Warranty and indemnity insurance placed by the buyer. Swiss law, courts of Zurich." },
+  { id: "d2", src: "iManage", matter: "2201", title: "Alder disclosure letter, seller draft",
+    body: "Seller disclosures against the warranties: two open patent licence disputes, one of them with Brenner AG, and a pending tax ruling." },
+  { id: "d3", src: "Outlook", matter: "2201", title: "RE: Alder, leakage definition",
+    body: "Seller counsel agrees to treat the management bonus as permitted leakage if capped. We have not agreed to the data room cut-off date yet." },
+  { id: "d4", src: "iManage", matter: "2201", title: "Alder data room index",
+    body: "Index of the virtual data room: corporate, IP and licences, employment, tax. The Brenner licence file sits under IP and licences." },
+  { id: "d5", src: "iManage", matter: "2201", title: "Alder IP assignment summary",
+    body: "Summary of patent assignments from founders to Alder Robotics AG. The Brenner licence covers two of the gripper patents." },
+  { id: "d6", src: "iManage", matter: "2207", title: "Brenner statement of claim, draft",
+    body: "Brenner AG claims Alder Robotics AG breached the patent licence by selling grippers outside the licensed field. Damages and termination of the licence." },
+  { id: "d7", src: "Outlook", matter: "2207", title: "Brenner, expert witness shortlist",
+    body: "Three robotics experts for the patent licence dispute. Fees and availability before the hearing in March." },
+  { id: "d8", src: "iManage", matter: "2207", title: "Brenner settlement range memo",
+    body: "Privileged. Settlement range for the Brenner licence dispute with Alder Robotics. Not to be shared outside the litigation team." },
+  { id: "d9", src: "SharePoint", matter: "KH", title: "Precedent: locked box clause, annotated",
+    body: "Annotated Swiss share purchase agreement locked box clause with permitted leakage examples and negotiation notes." },
+  { id: "d10", src: "SharePoint", matter: "KH", title: "Practice note: W&I insurance in Swiss deals",
+    body: "How warranty and indemnity insurance works in Swiss share deals, typical exclusions and what underwriters ask for." },
+  { id: "d11", src: "SharePoint", matter: "KH", title: "Checklist: signing to closing",
+    body: "Steps between signing and closing a Swiss share deal: merger control, share register, board resignations, closing memo." },
+  { id: "d12", src: "SharePoint", matter: "KH", title: "Practice note: ending a patent licence under Swiss law",
+    body: "When a patent licence can be terminated, notice periods, and what happens to sublicences after termination." },
+  { id: "d13", src: "SharePoint", matter: "KH", title: "Template: litigation hold letter",
+    body: "Template asking a client to keep documents, mail and chat messages once a dispute is likely." },
+  { id: "d14", src: "iManage", matter: "2189", title: "Halden consultation timeline",
+    body: "Timeline for the works council consultation at Halden Industrie AG before the restructuring is announced." },
+  { id: "d15", src: "Outlook", matter: "2189", title: "Halden, works council questions",
+    body: "Questions from the works council about the restructuring and the social plan, with draft answers." },
+  { id: "d16", src: "SharePoint", matter: "FIRM", title: "Office closures 2027",
+    body: "Office closure days for the Zurich and Geneva offices in 2027." },
+];
+
+const seed = () => ({
+  disabled: [],
+  groups: {
+    "all-staff": ["mara", "jonas", "nico", "lea", "sofia"],
+    "all-lawyers": ["mara", "jonas", "lea", "sofia"],
+    "team-2201": ["mara", "jonas", "nico"],
+    "team-2207": ["lea"],
+    "team-2189": ["mara", "nico"],
+    litigation: ["lea"],
+  },
+  acl: {
+    d1: ["team-2201"], d2: ["team-2201"], d3: ["team-2201"],
+    d4: ["team-2201", "all-lawyers"], d5: ["team-2201", "all-lawyers"],
+    d6: ["team-2207", "litigation"], d7: ["team-2207"],
+    d8: ["team-2207", "user:jonas"], // an old direct grant from before the screen went up
+    d9: ["all-lawyers"], d10: ["all-lawyers"], d11: ["all-lawyers"], d12: ["all-lawyers"],
+    d13: ["all-staff"], d14: ["team-2189"], d15: ["team-2189"], d16: ["all-staff"],
+  },
+  walls: [
+    { id: "W-1", name: "Alder / Brenner screen", sides: [
+      { matters: ["2201"], members: ["mara", "jonas", "nico"] },
+      { matters: ["2207"], members: ["lea"] },
+    ] },
+  ],
+});
+
+export const initialState = () => {
+  const s = seed();
+  return { source: s, index: clone(s), applied: [] };
+};
+export const clone = (x) => JSON.parse(JSON.stringify(x));
+
+/* ---- visibility ---- */
+export function wallBlock(world, user, doc) {
+  for (const w of world.walls) {
+    const mine = w.sides.find((s) => s.members.includes(user));
+    if (!mine) continue;
+    const other = w.sides.find((s) => s !== mine && s.matters.includes(doc.matter));
+    if (other) return w;
+  }
+  return null;
+}
+export function grantOf(world, user, doc, opts = {}) {
+  if (world.disabled.includes(user)) return null;
+  if (!opts.skipWalls && wallBlock(world, user, doc)) return null;
+  for (const p of world.acl[doc.id] || []) {
+    if (p === `user:${user}`) return "direct grant";
+    if ((world.groups[p] || []).includes(user)) return p;
+  }
+  return null;
+}
+export const canSee = (world, user, doc, opts) => !!grantOf(world, user, doc, opts);
+
+export function why(world, user, doc) {
+  if (world.disabled.includes(user)) return "account disabled";
+  const w = wallBlock(world, user, doc);
+  if (w) return `blocked by ${w.id}, ${w.name}`;
+  const g = grantOf(world, user, doc);
+  return g ? `via ${g}` : "not in this document's access list";
+}
+
+/* ---- source-system changes for the drill ---- */
+export const EVENTS = [
+  { id: "move", who: "Identity provider + conflicts", text: "Jonas Frei moves to litigation and joins the Brenner team",
+    apply: (w) => {
+      w.groups["team-2201"] = w.groups["team-2201"].filter((u) => u !== "jonas");
+      w.groups["team-2207"].push("jonas"); w.groups.litigation.push("jonas");
+      const s = w.walls[0].sides; s[0].members = s[0].members.filter((u) => u !== "jonas"); s[1].members.push("jonas");
+    } },
+  { id: "room", who: "iManage", text: "The partner closes the Alder data room to the deal team only",
+    apply: (w) => { w.acl.d4 = ["team-2201"]; w.acl.d5 = ["team-2201"]; } },
+  { id: "leave", who: "Identity provider", text: "Nico Steiner leaves the firm and his account is disabled",
+    apply: (w) => { w.disabled.push("nico"); } },
+];
+export function applyEvent(state, id) {
+  if (state.applied.includes(id)) return state;
+  const next = clone(state);
+  EVENTS.find((e) => e.id === id).apply(next.source);
+  next.applied.push(id);
+  return next;
+}
+export const sync = (state) => ({ ...clone(state), index: clone(state.source) });
+
+/* ---- leak sweep: every person x every document, index against source ---- */
+export function sweep(state, opts = {}) {
+  const cells = [];
+  for (const u of USERS) for (const d of DOCS) {
+    const src = canSee(state.source, u.id, d);
+    const idx = canSee(state.index, u.id, d, opts);
+    cells.push({ user: u.id, doc: d.id, src, idx, kind: idx && !src ? "leak" : !idx && src ? "late" : idx ? "ok" : "none" });
+  }
+  return { cells, leaks: cells.filter((c) => c.kind === "leak"), late: cells.filter((c) => c.kind === "late") };
+}
+
+/* ---- search: BM25 over the INDEX, filtered by the index's permissions ---- */
+const STOP = new Set("the a an of to and or for in on by with is it this that be as at from".split(" "));
+export const tokens = (s) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").match(/[a-z0-9&]+/g)?.filter((t) => !STOP.has(t)) || [];
+const DOC_T = DOCS.map((d) => tokens(d.title + " " + d.title + " " + d.body));
+const AVG = DOC_T.reduce((a, t) => a + t.length, 0) / DOC_T.length;
+const DF = {};
+DOC_T.forEach((t) => new Set(t).forEach((w) => (DF[w] = (DF[w] || 0) + 1)));
+function bm25(q, i) {
+  const t = DOC_T[i], k = 1.4, b = 0.75; let s = 0;
+  for (const w of q) {
+    const f = t.filter((x) => x === w || (w.length > 4 && x.startsWith(w))).length;
+    if (!f) continue;
+    const idf = Math.log(1 + (DOCS.length - (DF[w] || 0) + 0.5) / ((DF[w] || 0) + 0.5));
+    s += idf * (f * (k + 1)) / (f + k * (1 - b + b * t.length / AVG));
+  }
+  return s;
+}
+export function search(state, user, query, opts = {}) {
+  const q = tokens(query);
+  if (!q.length) return { hits: [], hidden: 0 };
+  const scored = DOCS.map((d, i) => ({ d, s: bm25(q, i) })).filter((x) => x.s > 0).sort((a, b) => b.s - a.s);
+  const hits = [], hiddenDocs = [];
+  for (const { d, s } of scored) {
+    if (canSee(state.index, user, d, opts)) hits.push({ doc: d, score: s, leak: !canSee(state.source, user, d), via: grantOf(state.index, user, d, opts) });
+    else hiddenDocs.push(d);
+  }
+  return { hits, hidden: hiddenDocs.length, q };
+}
+export function snippet(doc, q, max = 150) {
+  const words = doc.body.split(" ");
+  let best = 0, bestN = -1;
+  for (let i = 0; i < words.length; i++) {
+    const n = words.slice(i, i + 18).filter((w) => q.some((t) => tokens(w)[0]?.startsWith(t))).length;
+    if (n > bestN) { bestN = n; best = i; }
+  }
+  const start = Math.max(0, best - 3);
+  let s = words.slice(start).join(" ");
+  if (s.length > max) s = s.slice(0, max).replace(/\s\S*$/, "") + "…";
+  return (start > 0 ? "…" : "") + s;
+}
+
+/* ---- deployment gate: checks that must pass before a firm goes live ---- */
+export function runChecks(opts = {}) {
+  const res = [];
+  const add = (name, pass, detail) => res.push({ name, pass: !!pass, detail });
+  const fresh = initialState();
+  const sideOf = (w, u) => w.sides.findIndex((s) => s.members.includes(u));
+
+  // 1 nobody sees across the wall
+  let cross = 0;
+  for (const u of USERS) for (const d of DOCS) {
+    const w = fresh.source.walls[0]; const si = sideOf(w, u.id);
+    if (si < 0) continue;
+    const other = w.sides[1 - si];
+    if (other.matters.includes(d.matter) && canSee(fresh.index, u.id, d, opts)) cross++;
+  }
+  add("Nobody can open a matter on the other side of an ethical wall", cross === 0, cross ? `${cross} cross-wall views` : "0 cross-wall views");
+
+  // 2 wall beats a direct grant
+  const d8 = DOCS.find((d) => d.id === "d8");
+  add("A wall beats an old direct grant (Jonas on the Brenner memo)", !canSee(fresh.index, "jonas", d8, opts), canSee(fresh.index, "jonas", d8, opts) ? "Jonas can open it" : "Jonas cannot open it");
+
+  // 3 wall sides never share a person
+  const w = fresh.source.walls[0];
+  const both = w.sides[0].members.filter((m) => w.sides[1].members.includes(m));
+  add("No person sits on both sides of a wall", both.length === 0, both.length ? both.join(", ") : "sides are separate");
+
+  // 4 fresh sync = zero leaks
+  add("Right after a sync, the index matches the source for every person", sweep(fresh, opts).leaks.length === 0, `${sweep(fresh, opts).leaks.length} leaks`);
+
+  // 5 each drill event leaks before sync and is clean after
+  for (const e of EVENTS) {
+    const before = sweep(applyEvent(fresh, e.id), opts).leaks.length;
+    const after = sweep(sync(applyEvent(fresh, e.id)), opts).leaks.length;
+    add(`The sweep catches this before a sync, and is clean after one: ${e.text}`, before > 0 && after === 0, `${before} leaks before sync, ${after} after`);
+  }
+
+  // 6 a disabled account finds nothing
+  const gone = sync(applyEvent(fresh, "leave"));
+  const n = search(gone, "nico", "Alder Halden office", opts).hits.length;
+  add("A disabled account gets zero search results", n === 0, `${n} results`);
+
+  // 7 search only returns what the sweep says is visible
+  let bad = 0;
+  for (const u of USERS) for (const q of ["Alder", "Brenner licence", "settlement", "locked box", "works council"]) {
+    for (const h of search(fresh, u.id, q, opts).hits) if (!canSee(fresh.source, u.id, h.doc)) bad++;
+  }
+  add("Search never returns a document the source system would hide", bad === 0, `${bad} bad results over 25 searches`);
+  return res;
+}
